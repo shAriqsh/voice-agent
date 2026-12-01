@@ -1,18 +1,25 @@
-from fastapi import APIRouter, Request, status
+from fastapi import APIRouter, status
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
+
+from voice_agent.clients import QdrantClientDep, RedisClientDep
+from voice_agent.db.session import DbEngineDep
 
 router = APIRouter(tags=["health"])
 
 
 @router.get("/health")
-async def health_check(request: Request) -> JSONResponse:
+async def health_check(
+    db_engine: DbEngineDep,
+    redis_client: RedisClientDep,
+    qdrant_client: QdrantClientDep,
+) -> JSONResponse:
     """Check live connectivity to PostgreSQL, Redis, and Qdrant."""
     deps: dict[str, str] = {}
 
     # PostgreSQL
     try:
-        async with request.app.state.db_engine.connect() as conn:
+        async with db_engine.connect() as conn:
             await conn.execute(text("SELECT 1"))
         deps["postgres"] = "ok"
     except Exception:
@@ -20,14 +27,14 @@ async def health_check(request: Request) -> JSONResponse:
 
     # Redis
     try:
-        pong = await request.app.state.redis_client.ping()
+        pong = await redis_client.ping()
         deps["redis"] = "ok" if pong else "unavailable"
     except Exception:
         deps["redis"] = "unavailable"
 
     # Qdrant
     try:
-        await request.app.state.qdrant_client.get_collections()
+        await qdrant_client.get_collections()
         deps["qdrant"] = "ok"
     except Exception:
         deps["qdrant"] = "unavailable"

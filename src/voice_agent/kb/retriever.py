@@ -52,9 +52,7 @@ def format_untrusted_kb_context(chunks: Sequence[RetrievedChunk]) -> str:
     for idx, chunk in enumerate(chunks, start=1):
         safe_title = _sanitize_untrusted_text(chunk.title)
         safe_text = _sanitize_untrusted_text(chunk.text)
-        lines.append(
-            f"[{idx}] (source={safe_title!r}, score={chunk.score:.3f})\n{safe_text}"
-        )
+        lines.append(f"[{idx}] (source={safe_title!r}, score={chunk.score:.3f})\n{safe_text}")
     lines.append(UNTRUSTED_KB_CLOSE_TAG)
     return "\n".join(lines)
 

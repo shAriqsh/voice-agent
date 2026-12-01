@@ -1,11 +1,21 @@
-from typing import cast
+from typing import Annotated, cast
 
-from fastapi import Request
+from fastapi import Depends, Request
 from qdrant_client import AsyncQdrantClient
 from redis.asyncio import ConnectionPool, Redis
 
+from voice_agent.config import Settings
+
 PROFILE_UPDATES_CHANNEL = "voice_agent:profile_updates"
 KB_UPDATES_CHANNEL = "voice_agent:kb_updates"
+
+
+def get_settings(request: Request) -> Settings:
+    """Return the application Settings from FastAPI application state."""
+    return cast(Settings, request.app.state.settings)
+
+
+SettingsDep = Annotated[Settings, Depends(get_settings)]
 
 
 def get_redis_client(request: Request) -> Redis:
@@ -13,9 +23,15 @@ def get_redis_client(request: Request) -> Redis:
     return cast(Redis, request.app.state.redis_client)
 
 
+RedisClientDep = Annotated[Redis, Depends(get_redis_client)]
+
+
 def get_qdrant_client(request: Request) -> AsyncQdrantClient:
     """Return the shared async Qdrant client from FastAPI application state."""
     return cast(AsyncQdrantClient, request.app.state.qdrant_client)
+
+
+QdrantClientDep = Annotated[AsyncQdrantClient, Depends(get_qdrant_client)]
 
 
 def create_redis_pool(redis_url: str) -> ConnectionPool:

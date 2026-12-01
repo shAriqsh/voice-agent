@@ -217,9 +217,7 @@ class KnowledgeBaseWorker:
                     source.chunk_count = len(chunks)
                     source.byte_count = byte_count
                     source.error_message = None
-                    new_kb_version = await bump_tenant_kb_version(
-                        session, tenant_id=job.tenant_id
-                    )
+                    new_kb_version = await bump_tenant_kb_version(session, tenant_id=job.tenant_id)
                     await session.commit()
             except Exception:
                 await delete_source_chunks(

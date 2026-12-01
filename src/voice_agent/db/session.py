@@ -1,8 +1,9 @@
 from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import Annotated, cast
 
 from alembic.config import Config
-from fastapi import Request
+from fastapi import Depends, Request
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -37,6 +38,14 @@ async def run_migrations(engine: AsyncEngine) -> None:
     alembic_cfg = Config(str(_ALEMBIC_INI_PATH))
     async with engine.begin() as conn:
         await conn.run_sync(_run_alembic_upgrade, alembic_cfg)
+
+
+def get_db_engine(request: Request) -> AsyncEngine:
+    """Return the shared async SQLAlchemy engine from FastAPI application state."""
+    return cast(AsyncEngine, request.app.state.db_engine)
+
+
+DbEngineDep = Annotated[AsyncEngine, Depends(get_db_engine)]
 
 
 async def get_db_session(request: Request) -> AsyncIterator[AsyncSession]:

@@ -1,7 +1,9 @@
 import asyncio
+import hashlib
+import math
 import os
 import re
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 
 import httpx
@@ -15,7 +17,9 @@ from voice_agent.config import Settings
 from voice_agent.db.session import create_db_engine, run_migrations
 
 TEST_ADMIN_API_KEY = "test-admin-secret-key"
-DEFAULT_TEST_DATABASE_URL = "postgresql+asyncpg://voice_agent:voice_agent@localhost:5432/voice_agent_test"
+DEFAULT_TEST_DATABASE_URL = (
+    "postgresql+asyncpg://voice_agent:voice_agent@localhost:5432/voice_agent_test"
+)
 
 ClientFactory = Callable[[Settings], AbstractAsyncContextManager[httpx.AsyncClient]]
 
@@ -109,3 +113,37 @@ async def api_client(
             base_url="http://testserver",
         ) as client:
             yield client
+
+
+class FakeEmbeddingProvider:
+    """Deterministic lightweight EmbeddingProvider for fast unit/HTTP integration tests."""
+
+    dimensions: int = 384
+
+    def _embed_one(self, text: str) -> list[float]:
+        vec = [0.0] * self.dimensions
+        tokens = re.findall(r"[a-z0-9_]+", text.lower())
+        if not tokens:
+            vec[0] = 1.0
+            return vec
+        for token in tokens:
+            digest = hashlib.blake2b(token.encode("utf-8"), digest_size=8).digest()
+            idx = int.from_bytes(digest[:4], "big") % self.dimensions
+            sign = 1.0 if (digest[4] & 1) == 0 else -1.0
+            vec[idx] += sign
+        norm = math.sqrt(sum(v * v for v in vec))
+        if norm == 0.0:
+            vec[0] = 1.0
+            return vec
+        return [v / norm for v in vec]
+
+    async def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
+        return [self._embed_one(t) for t in texts]
+
+    async def embed_query(self, text: str) -> list[float]:
+        return self._embed_one(text)
+
+
+@pytest.fixture
+def fake_embedding_provider() -> FakeEmbeddingProvider:
+    return FakeEmbeddingProvider()

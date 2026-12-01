@@ -1,4 +1,5 @@
 import asyncio
+import os
 import tempfile
 import threading
 from collections.abc import Sequence
@@ -31,13 +32,13 @@ def _resolve_local_model_dir(model_name: str, cache_dir: str | None) -> Path:
     if not hf_repo:
         raise ValueError(f"Model {model_name!r} does not define a Hugging Face source")
 
-    base_cache = (
-        Path(cache_dir)
-        if cache_dir
-        else Path(tempfile.gettempdir()) / "voice_agent_fastembed"
-    )
-    safe_repo_dir = hf_repo.replace("/", "--")
-    local_dir = base_cache / safe_repo_dir
+    configured_cache = cache_dir or os.environ.get("EMBEDDING_CACHE_DIR")
+    if configured_cache:
+        local_dir = Path(configured_cache)
+    else:
+        local_dir = (
+            Path(tempfile.gettempdir()) / "voice_agent_fastembed" / hf_repo.replace("/", "--")
+        )
     model_path = local_dir / desc.model_file
     required_files = [model_path, *(local_dir / f for f in desc.additional_files)]
 
@@ -125,10 +126,11 @@ _PROVIDER_CACHE_LOCK = threading.Lock()
 
 def get_shared_embedding_provider(settings: Settings) -> FastEmbedProvider:
     """Return the singleton FastEmbedProvider for the configured model and thread budget."""
+    resolved_cache = settings.embedding_cache_dir or os.environ.get("EMBEDDING_CACHE_DIR") or ""
     key = (
         settings.embedding_model_name,
         settings.embedding_threads,
-        settings.embedding_cache_dir or "",
+        resolved_cache,
     )
     with _PROVIDER_CACHE_LOCK:
         provider = _PROVIDER_CACHE.get(key)

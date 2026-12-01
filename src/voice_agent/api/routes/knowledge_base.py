@@ -16,7 +16,7 @@ from voice_agent.api.schemas import (
     KBSourceEnqueueResponse,
     KBSourceResponse,
 )
-from voice_agent.clients import get_qdrant_client, get_redis_client
+from voice_agent.clients import SettingsDep, get_qdrant_client, get_redis_client
 from voice_agent.config import Settings
 from voice_agent.db.models import KnowledgeSource, Tenant
 from voice_agent.db.session import get_db_session
@@ -126,10 +126,7 @@ async def _parse_source_submission(
         raw_bytes = _enforce_upload_size(parsed.content.encode("utf-8"), settings)
         return parsed.source_type, parsed.title, None, raw_bytes
 
-    if (
-        "multipart/form-data" in content_type
-        or "application/x-www-form-urlencoded" in content_type
-    ):
+    if "multipart/form-data" in content_type or "application/x-www-form-urlencoded" in content_type:
         form = await request.form()
         upload = form.get("file")
         raw_title = form.get("title")
@@ -187,12 +184,12 @@ async def _parse_source_submission(
 async def create_knowledge_source(
     tenant_id: uuid.UUID,
     request: Request,
+    settings: SettingsDep,
     session: DbSession,
     redis_client: RedisClient,
 ) -> KBSourceEnqueueResponse:
     """Create a pending Knowledge Base source and enqueue an async Redis ingestion job."""
     await _ensure_tenant_exists(session, tenant_id)
-    settings: Settings = request.app.state.settings
     source_type, title, source_uri, raw_bytes = await _parse_source_submission(request, settings)
 
     source_id = uuid.uuid4()
@@ -259,7 +256,7 @@ async def list_knowledge_sources(
 async def delete_knowledge_source(
     tenant_id: uuid.UUID,
     source_id: uuid.UUID,
-    request: Request,
+    settings: SettingsDep,
     session: DbSession,
     redis_client: RedisClient,
     qdrant_client: QdrantClientDep,
@@ -278,7 +275,6 @@ async def delete_knowledge_source(
             detail="Knowledge Base source not found",
         )
 
-    settings: Settings = request.app.state.settings
     await delete_source_chunks(
         qdrant_client,
         collection_name=settings.qdrant_kb_collection,

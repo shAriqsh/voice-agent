@@ -11,10 +11,15 @@ import pytest
 from qdrant_client import AsyncQdrantClient
 from redis.asyncio import Redis
 
+from tests.conftest import FakeEmbeddingProvider
 from voice_agent.clients import KB_UPDATES_CHANNEL, create_redis_client, create_redis_pool
 from voice_agent.config import Settings
 from voice_agent.db.session import create_db_engine, create_session_factory
-from voice_agent.kb.embeddings import get_shared_embedding_provider
+from voice_agent.kb.embeddings import (
+    EmbeddingProvider,
+    _resolve_local_model_dir,
+    get_shared_embedding_provider,
+)
 from voice_agent.kb.queue import KB_INGESTION_QUEUE_KEY
 from voice_agent.kb.retriever import KnowledgeBaseRetriever
 from voice_agent.kb.worker import KnowledgeBaseWorker
@@ -75,6 +80,7 @@ async def _clean_kb_state(test_settings: Settings) -> AsyncIterator[None]:
 async def _worker_harness(
     settings: Settings,
     *,
+    embedding_provider: EmbeddingProvider,
     http_client: httpx.AsyncClient | None = None,
 ) -> AsyncIterator[tuple[KnowledgeBaseWorker, Redis, AsyncQdrantClient]]:
     engine = create_db_engine(settings.database_url)
@@ -86,7 +92,7 @@ async def _worker_harness(
         session_factory=session_factory,
         redis_client=redis,
         qdrant_client=qdrant,
-        embedding_provider=get_shared_embedding_provider(settings),
+        embedding_provider=embedding_provider,
         settings=settings,
         http_client=http_client,
     )
@@ -257,8 +263,10 @@ async def test_get_unknown_job_and_unknown_tenant_return_404(
     ).status_code == 404
 
 
-def test_shared_embedding_provider_loads_once_with_bounded_threads(
+async def test_shared_embedding_provider_loads_once_with_bounded_threads(
     test_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: object,
 ) -> None:
     s1 = test_settings.model_copy(update={"embedding_threads": 2})
     p1 = get_shared_embedding_provider(s1)
@@ -267,11 +275,19 @@ def test_shared_embedding_provider_loads_once_with_bounded_threads(
     assert p1.threads == 2
     assert p1.dimensions == 384
 
+    vec = await p1.embed_query("dental clinic hours")
+    assert len(vec) == 384
+
+    monkeypatch.setenv("EMBEDDING_CACHE_DIR", str(tmp_path))
+    model_dir = _resolve_local_model_dir(s1.embedding_model_name, None)
+    assert str(model_dir) == str(tmp_path)
+
 
 async def test_worker_ingests_txt_md_pdf_and_url_and_bumps_kb_version(
     api_client: httpx.AsyncClient,
     auth_headers: dict[str, str],
     test_settings: Settings,
+    fake_embedding_provider: FakeEmbeddingProvider,
 ) -> None:
     tenant = await _create_tenant(api_client, auth_headers, slug="dental-kb")
     tenant_id = str(tenant["id"])
@@ -344,7 +360,11 @@ async def test_worker_ingests_txt_md_pdf_and_url_and_bumps_kb_version(
     worker_settings = test_settings.model_copy(update={"kb_allow_private_urls": True})
     async with (
         httpx.AsyncClient(transport=httpx.MockTransport(_mock_url_handler)) as mock_http,
-        _worker_harness(worker_settings, http_client=mock_http) as (worker, redis, _qdrant),
+        _worker_harness(
+            worker_settings,
+            embedding_provider=fake_embedding_provider,
+            http_client=mock_http,
+        ) as (worker, redis, _qdrant),
     ):
         pubsub = redis.pubsub()
         await pubsub.subscribe(KB_UPDATES_CHANNEL)
@@ -394,6 +414,7 @@ async def test_worker_enforces_chunk_and_byte_quotas_without_partial_writes(
     api_client: httpx.AsyncClient,
     auth_headers: dict[str, str],
     test_settings: Settings,
+    fake_embedding_provider: FakeEmbeddingProvider,
 ) -> None:
     tenant = await _create_tenant(api_client, auth_headers, slug="quota-tenant")
     tenant_id = str(tenant["id"])
@@ -447,7 +468,11 @@ async def test_worker_enforces_chunk_and_byte_quotas_without_partial_writes(
             "kb_chunk_overlap_chars": 0,
         }
     )
-    async with _worker_harness(worker_settings) as (worker, _redis, qdrant):
+    async with _worker_harness(worker_settings, embedding_provider=fake_embedding_provider) as (
+        worker,
+        _redis,
+        qdrant,
+    ):
         for _ in range(3):
             assert await worker.process_next_job(timeout_s=0) is True
 
@@ -475,6 +500,7 @@ async def test_worker_records_failure_reason_on_corrupt_pdf_ssrf_and_oversized_u
     api_client: httpx.AsyncClient,
     auth_headers: dict[str, str],
     test_settings: Settings,
+    fake_embedding_provider: FakeEmbeddingProvider,
 ) -> None:
     tenant = await _create_tenant(api_client, auth_headers, slug="fail-tenant")
     tenant_id = str(tenant["id"])
@@ -499,7 +525,11 @@ async def test_worker_records_failure_reason_on_corrupt_pdf_ssrf_and_oversized_u
         )
     ).json()
 
-    async with _worker_harness(test_settings) as (worker, _redis, _qdrant):
+    async with _worker_harness(test_settings, embedding_provider=fake_embedding_provider) as (
+        worker,
+        _redis,
+        _qdrant,
+    ):
         assert await worker.process_next_job(timeout_s=0) is True
         assert await worker.process_next_job(timeout_s=0) is True
 
@@ -538,7 +568,11 @@ async def test_worker_records_failure_reason_on_corrupt_pdf_ssrf_and_oversized_u
     )
     async with (
         httpx.AsyncClient(transport=httpx.MockTransport(_huge_handler)) as mock_http,
-        _worker_harness(capped_settings, http_client=mock_http) as (worker, _redis, _qdrant),
+        _worker_harness(
+            capped_settings,
+            embedding_provider=fake_embedding_provider,
+            http_client=mock_http,
+        ) as (worker, _redis, _qdrant),
     ):
         assert await worker.process_next_job(timeout_s=0) is True
         big_status = (
@@ -555,6 +589,7 @@ async def test_delete_kb_source_removes_only_source_vectors_and_bumps_kb_version
     api_client: httpx.AsyncClient,
     auth_headers: dict[str, str],
     test_settings: Settings,
+    fake_embedding_provider: FakeEmbeddingProvider,
 ) -> None:
     tenant_a = await _create_tenant(api_client, auth_headers, slug="del-tenant-a")
     tenant_b = await _create_tenant(api_client, auth_headers, slug="del-tenant-b")
@@ -597,7 +632,11 @@ async def test_delete_kb_source_removes_only_source_vectors_and_bumps_kb_version
     )
     assert del_pending.status_code == 204
 
-    async with _worker_harness(test_settings) as (worker, redis, qdrant):
+    async with _worker_harness(test_settings, embedding_provider=fake_embedding_provider) as (
+        worker,
+        redis,
+        qdrant,
+    ):
         pubsub = redis.pubsub()
         await pubsub.subscribe(KB_UPDATES_CHANNEL)
         await pubsub.get_message(ignore_subscribe_messages=True, timeout=0.2)
@@ -612,8 +651,7 @@ async def test_delete_kb_source_removes_only_source_vectors_and_bumps_kb_version
             assert deleted_job["status"] == "failed"
 
             while (
-                await pubsub.get_message(ignore_subscribe_messages=True, timeout=0.05)
-                is not None
+                await pubsub.get_message(ignore_subscribe_messages=True, timeout=0.05) is not None
             ):
                 pass
 
@@ -676,6 +714,7 @@ async def test_rag_retrieval_enforces_tenant_isolation_score_threshold_and_delim
     api_client: httpx.AsyncClient,
     auth_headers: dict[str, str],
     test_settings: Settings,
+    fake_embedding_provider: FakeEmbeddingProvider,
 ) -> None:
     tenant_a = await _create_tenant(api_client, auth_headers, slug="rag-tenant-a")
     tenant_b = await _create_tenant(api_client, auth_headers, slug="rag-tenant-b")
@@ -709,16 +748,19 @@ async def test_rag_retrieval_enforces_tenant_isolation_score_threshold_and_delim
     )
     assert resp_b.status_code == 202
 
-    async with _worker_harness(test_settings) as (worker, _redis, qdrant):
+    async with _worker_harness(test_settings, embedding_provider=fake_embedding_provider) as (
+        worker,
+        _redis,
+        qdrant,
+    ):
         retriever = KnowledgeBaseRetriever(
             qdrant_client=qdrant,
-            embedding_provider=get_shared_embedding_provider(test_settings),
+            embedding_provider=fake_embedding_provider,
             collection_name=test_settings.qdrant_kb_collection,
         )
         # Missing collection returns [] cleanly without raising
         assert (
-            await retriever.retrieve(tenant_id=ta_id, query="dental", top_k=3, min_score=0.3)
-            == []
+            await retriever.retrieve(tenant_id=ta_id, query="dental", top_k=3, min_score=0.3) == []
         )
 
         for _ in range(4):
