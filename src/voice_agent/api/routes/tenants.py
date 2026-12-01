@@ -2,7 +2,8 @@ import json
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from qdrant_client import AsyncQdrantClient
 from redis.asyncio import Redis
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
@@ -18,12 +19,15 @@ from voice_agent.api.schemas import (
     TenantResponse,
     TenantUpdate,
 )
-from voice_agent.clients import PROFILE_UPDATES_CHANNEL, get_redis_client
+from voice_agent.clients import PROFILE_UPDATES_CHANNEL, get_qdrant_client, get_redis_client
+from voice_agent.config import Settings
 from voice_agent.db.models import AgentProfile, Tenant, TenantDID
 from voice_agent.db.session import get_db_session
+from voice_agent.kb.qdrant_store import delete_tenant_chunks
 
 DbSession = Annotated[AsyncSession, Depends(get_db_session)]
 RedisClient = Annotated[Redis, Depends(get_redis_client)]
+QdrantClientDep = Annotated[AsyncQdrantClient, Depends(get_qdrant_client)]
 
 router = APIRouter(
     prefix="/tenants",
@@ -104,9 +108,20 @@ async def update_tenant(
 
 
 @router.delete("/{tenant_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_tenant(tenant_id: uuid.UUID, session: DbSession) -> Response:
-    """Delete a Tenant and cascade to its Agent Profile and DIDs."""
+async def delete_tenant(
+    tenant_id: uuid.UUID,
+    request: Request,
+    session: DbSession,
+    qdrant_client: QdrantClientDep,
+) -> Response:
+    """Delete a Tenant and cascade to its Agent Profile, DIDs, and Qdrant KB chunks."""
     tenant = await _get_tenant_or_404(session, tenant_id)
+    settings: Settings = request.app.state.settings
+    await delete_tenant_chunks(
+        qdrant_client,
+        collection_name=settings.qdrant_kb_collection,
+        tenant_id=tenant_id,
+    )
     await session.delete(tenant)
     await session.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)

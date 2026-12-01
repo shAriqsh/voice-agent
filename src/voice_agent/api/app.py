@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from voice_agent.api.routes.health import router as health_router
+from voice_agent.api.routes.knowledge_base import jobs_router, kb_router
 from voice_agent.api.routes.tenants import router as tenants_router
 from voice_agent.clients import create_qdrant_client, create_redis_client, create_redis_pool
 from voice_agent.config import Settings
@@ -45,4 +46,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="Voice Agent Control Plane", version="0.1.0", lifespan=lifespan)
     app.include_router(health_router)
     app.include_router(tenants_router)
+    app.include_router(kb_router)
+    app.include_router(jobs_router)
     return app

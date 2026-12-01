@@ -1,9 +1,11 @@
 import re
 import uuid
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, AnyHttpUrl, BaseModel, ConfigDict, Field, model_validator
+
+from voice_agent.kb.types import KBJobStatus, KBSourceType
 
 SUPPORTED_KOKORO_VOICES: frozenset[str] = frozenset(
     {
@@ -177,3 +179,66 @@ class TenantResponse(BaseModel):
     updated_at: datetime
     agent_profile: AgentProfileSummary | None
     dids: list[TenantDIDResponse]
+
+
+class KBSourceCreateRequest(BaseModel):
+    """JSON request body for creating a text, markdown, or URL Knowledge Base source."""
+
+    source_type: Literal["text", "markdown", "url"]
+    title: str = Field(min_length=1, max_length=255)
+    content: str | None = None
+    url: AnyHttpUrl | None = None
+
+    @model_validator(mode="after")
+    def _validate_source_inputs(self) -> "KBSourceCreateRequest":
+        if self.source_type in ("text", "markdown"):
+            if self.content is None or not self.content.strip():
+                raise ValueError("content is required for text and markdown sources")
+        elif self.source_type == "url" and self.url is None:
+            raise ValueError("url is required for url sources")
+        return self
+
+
+class KBSourceEnqueueResponse(BaseModel):
+    """Response returned immediately when a Knowledge Base ingestion job is queued."""
+
+    job_id: uuid.UUID
+    source_id: uuid.UUID
+    tenant_id: uuid.UUID
+    title: str
+    source_type: KBSourceType
+    status: KBJobStatus
+
+
+class KBJobResponse(BaseModel):
+    """Live ingestion job state reported by GET /jobs/{job_id}."""
+
+    job_id: uuid.UUID
+    source_id: uuid.UUID
+    tenant_id: uuid.UUID
+    source_type: KBSourceType
+    status: KBJobStatus
+    error: str | None = None
+    chunk_count: int = 0
+    byte_count: int = 0
+    created_at: datetime
+    updated_at: datetime
+
+
+class KBSourceResponse(BaseModel):
+    """Response payload for a Tenant's Knowledge Base source."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    tenant_id: uuid.UUID
+    title: str
+    source_type: str
+    source_uri: str | None
+    status: str
+    byte_count: int
+    chunk_count: int
+    error_message: str | None
+    latest_job_id: uuid.UUID | None
+    created_at: datetime
+    updated_at: datetime
